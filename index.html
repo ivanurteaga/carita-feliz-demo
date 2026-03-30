@@ -216,6 +216,7 @@ render();
 document.getElementById('fProc').addEventListener('change', showProcInfo);
 document.getElementById('fRoom').addEventListener('change', validateForm);
 document.getElementById('fHour').addEventListener('change', validateForm);
+document.getElementById('fDoctor').addEventListener('input', validateForm);
 
 function populateHours() {
   const sel = document.getElementById('fHour');
@@ -251,10 +252,24 @@ function isKitConflict(kitId, startMin, dur) {
   return busyUnits >= kit.units;
 }
 
+// Doctor conflict: same doctor can't be in two places at overlapping times
+function isDoctorConflict(doctor, startMin, dur) {
+  if (!doctor) return false;
+  const docLower = doctor.trim().toLowerCase();
+  return surgeries.some(s => {
+    if (!s.doctor || s.status === 'emergency') return false;
+    if (s.doctor.trim().toLowerCase() !== docLower) return false;
+    const sStart = s.startH * 60 + s.startM;
+    const sEnd   = sStart + s.dur;
+    return startMin < sEnd && (startMin + dur) > sStart;
+  });
+}
+
 // Combined check used for booking validation
-function isConflict(room, kitId, startMin, dur) {
-  if (isRoomConflict(room, startMin, dur)) return { blocked: true, reason: 'room' };
-  if (isKitConflict(kitId, startMin, dur))  return { blocked: true, reason: 'kit' };
+function isConflict(room, kitId, startMin, dur, doctor) {
+  if (isRoomConflict(room, startMin, dur))         return { blocked: true, reason: 'room' };
+  if (isKitConflict(kitId, startMin, dur))          return { blocked: true, reason: 'kit' };
+  if (isDoctorConflict(doctor, startMin, dur))      return { blocked: true, reason: 'doctor' };
   return { blocked: false };
 }
 
@@ -355,46 +370,50 @@ function makeSurgeryBlock(s, room, topPct, heightPx, isContinuation) {
 function renderKits() {
   const container = document.getElementById('kitsStatus');
   container.innerHTML = '';
-  const now = new Date();
-  const nowMin = now.getHours() * 60 + now.getMinutes();
 
   Object.entries(KITS).forEach(([kitId, kit]) => {
-    // Count busy units right now (surgery time + 2h cooldown)
-    const busyUnits = surgeries.filter(s => {
-      if (s.kit !== kitId) return false;
-      const sStart = s.startH * 60 + s.startM;
-      const sEnd   = sStart + s.dur + 120;
-      return nowMin >= sStart && nowMin < sEnd;
-    }).length;
+    // For each surgery using this kit, find the peak concurrent demand across the day
+    const kitSurgeries = surgeries.filter(s => s.kit === kitId);
 
-    const freeUnits = kit.units - busyUnits;
-    const allBusy   = freeUnits <= 0;
+    // Find peak concurrent usage (at any minute of the day)
+    let peakBusy = 0;
+    for (const s of kitSurgeries) {
+      const checkMin = s.startH * 60 + s.startM; // check at start of each surgery
+      const concurrent = kitSurgeries.filter(s2 => {
+        const s2Start = s2.startH * 60 + s2.startM;
+        const s2End   = s2Start + s2.dur + 120; // +2h cooldown
+        return checkMin >= s2Start && checkMin < s2End;
+      }).length;
+      if (concurrent > peakBusy) peakBusy = concurrent;
+    }
 
-    // Find when next unit becomes free
-    let nextFree = '';
-    if (allBusy) {
-      const releaseMin = surgeries
-        .filter(s => s.kit === kitId)
-        .map(s => s.startH * 60 + s.startM + s.dur + 120)
-        .filter(t => t > nowMin)
-        .sort((a, b) => a - b)[0];
-      if (releaseMin) {
-        nextFree = ` · libre ${String(Math.floor(releaseMin/60)).padStart(2,'0')}:${String(releaseMin%60).padStart(2,'0')}`;
-      }
+    const totalUses  = kitSurgeries.length;
+    const freeUnits  = Math.max(0, kit.units - peakBusy);
+    const atCapacity = peakBusy >= kit.units && totalUses > 0;
+    const partial    = peakBusy > 0 && peakBusy < kit.units;
+
+    // Next cooldown release (latest end time among all kit surgeries)
+    let nextFreeStr = '';
+    if (atCapacity && totalUses > 0) {
+      const releaseMin = Math.min(...kitSurgeries.map(s => s.startH * 60 + s.startM + s.dur + 120));
+      nextFreeStr = ` · libera ${String(Math.floor(releaseMin/60)).padStart(2,'0')}:${String(releaseMin%60).padStart(2,'0')}`;
     }
 
     const pill = document.createElement('div');
     pill.className = `flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
-      allBusy
+      atCapacity
         ? 'bg-red-50 border-red-100 text-red-600'
-        : freeUnits < kit.units
+        : partial
           ? 'bg-amber-50 border-amber-100 text-amber-700'
           : 'bg-green-50 border-green-100 text-green-700'
     }`;
+    const label = totalUses === 0
+      ? `${kit.units}/${kit.units} libre${kit.units !== 1 ? 's' : ''}`
+      : `${freeUnits}/${kit.units} disponible${freeUnits !== 1 ? 's' : ''} · ${totalUses} uso${totalUses !== 1 ? 's' : ''} hoy${nextFreeStr}`;
     pill.innerHTML = `
       <span class="w-2 h-2 rounded-full flex-shrink-0" style="background:${kit.color}"></span>
       <span>${kit.name}</span>
-      <span class="font-bold">${freeUnits}/${kit.units} disponible${freeUnits !== 1 ? 's' : ''}${nextFree}</span>
+      <span class="font-bold">${label}</span>
     `;
     container.appendChild(pill);
   });
@@ -462,28 +481,32 @@ function showProcInfo() {
 }
 
 function validateForm() {
-  const proc  = document.getElementById('fProc').value;
-  const room  = document.getElementById('fRoom').value;
-  const hour  = document.getElementById('fHour').value;
-  const msg   = document.getElementById('validationMsg');
+  const doctor = document.getElementById('fDoctor').value.trim();
+  const proc   = document.getElementById('fProc').value;
+  const room   = document.getElementById('fRoom').value;
+  const hour   = document.getElementById('fHour').value;
+  const msg    = document.getElementById('validationMsg');
 
   if (!proc || !room || !hour) { msg.classList.add('hidden'); return; }
 
   const [, type, durStr, kitId] = proc.split('|');
-  const [h, m]  = hour.split(':').map(Number);
+  const [h, m]   = hour.split(':').map(Number);
   const startMin = h * 60 + m;
   const dur      = parseInt(durStr);
-  const conflict = isConflict(room, kitId, startMin, dur);
+  const conflict = isConflict(room, kitId, startMin, dur, doctor);
 
   if (conflict.blocked) {
     msg.classList.remove('hidden');
     if (conflict.reason === 'room') {
       msg.className = 'rounded-lg px-3 py-2 text-xs font-medium bg-red-50 text-red-600 border border-red-100';
       msg.innerHTML = '⛔ La sala no está disponible en ese horario.';
-    } else {
+    } else if (conflict.reason === 'kit') {
       const kit = KITS[kitId];
       msg.className = 'rounded-lg px-3 py-2 text-xs font-medium bg-orange-50 text-orange-600 border border-orange-100';
       msg.innerHTML = `⛔ <strong>${kit.name}</strong> no disponible: todas las unidades están en uso o en esterilización (2h cooldown).`;
+    } else {
+      msg.className = 'rounded-lg px-3 py-2 text-xs font-medium bg-red-50 text-red-600 border border-red-100';
+      msg.innerHTML = `⛔ <strong>${doctor}</strong> ya tiene una cirugía en ese horario.`;
     }
     return;
   }
@@ -515,12 +538,12 @@ function confirmBooking() {
   const dur      = parseInt(durStr);
   const [h, m]   = hour.split(':').map(Number);
   const startMin = h * 60 + m;
-  const conflict = isConflict(room, kitId, startMin, dur);
+  const conflict = isConflict(room, kitId, startMin, dur, doctor);
 
   if (conflict.blocked) {
-    showToast(conflict.reason === 'room'
-      ? '⛔ Conflicto de sala — elige otro horario'
-      : `⛔ ${KITS[kitId].name} no disponible en ese horario`);
+    if (conflict.reason === 'room')   showToast('⛔ Conflicto de sala — elige otro horario');
+    else if (conflict.reason === 'kit') showToast(`⛔ ${KITS[kitId].name} no disponible en ese horario`);
+    else showToast(`⛔ ${doctor} ya tiene una cirugía en ese horario`);
     return;
   }
 
