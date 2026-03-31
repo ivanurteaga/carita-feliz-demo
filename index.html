@@ -367,13 +367,17 @@ function renderTimeline() {
       cell.className = 'border-l border-gray-100 slot-hover transition-colors';
       cell.style.position = 'relative';
       cell.style.minHeight = '72px';
-      cell.onclick = () => { openModal(); document.getElementById('fRoom').value = room; document.getElementById('fHour').value = `${h}:00`; };
+      cell.onclick = () => {
+        openModal();
+        document.getElementById('fRoom').value = room;
+        document.getElementById('fHour').value = `${h}:00`;
+      };
 
       surgeries.filter(s => s.room === room).forEach(s => {
         const sStart = s.startH * 60 + s.startM;
         const hStart = h * 60, hEnd = hStart + 60;
         if (sStart >= hStart && sStart < hEnd) {
-          const topPct = ((sStart - hStart) / 60) * 100;
+          const topPct   = ((sStart - hStart) / 60) * 100;
           const heightPx = (s.dur / 60) * 72;
           cell.appendChild(makeSurgeryBlock(s, room, topPct, heightPx, false));
         }
@@ -527,7 +531,7 @@ function closeModal() {
 }
 
 function showProcInfo() {
-  const val = document.getElementById('fProc').value;
+  const val  = document.getElementById('fProc').value;
   const info = document.getElementById('procInfo');
   if (!val) { info.classList.add('hidden'); return; }
   const proc = PROC_MAP[val];
